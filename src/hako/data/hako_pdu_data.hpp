@@ -361,7 +361,12 @@ namespace hako::data {
             return true;
         }
 #endif
-        bool read_pdu(HakoAssetIdType asset_id, HakoPduChannelIdType channel_id, char *pdu_data, size_t len)
+        // copy_length (optional) is called under the read lock with the channel's packet and len,
+        // and returns how many bytes to copy (at most len).  *copied (optional) receives that count.
+        // Without copy_length, len bytes are copied as before.
+        typedef size_t (*CopyLengthFn)(const char *packet, size_t len);
+        bool read_pdu(HakoAssetIdType asset_id, HakoPduChannelIdType channel_id, char *pdu_data, size_t len,
+                      CopyLengthFn copy_length = nullptr, size_t *copied = nullptr)
         {
             if (channel_id >= HAKO_PDU_CHANNEL_MAX) {
                 HAKO_LOG_ERROR("channel_id >= MAX(%d) channel_id = %d len = %d", HAKO_PDU_CHANNEL_MAX, channel_id, len);
@@ -397,7 +402,17 @@ namespace hako::data {
                 return false;
             }
             size_t off = static_cast<size_t>(off64);
-            memcpy(pdu_data, &this->pdu_[off], len);
+            size_t n = len;
+            if (copy_length != nullptr) {
+                const size_t used = copy_length(&this->pdu_[off], len);
+                if (used < n) {
+                    n = used;
+                }
+            }
+            memcpy(pdu_data, &this->pdu_[off], n);
+            if (copied != nullptr) {
+                *copied = n;
+            }
             uint32_t write_ver = hako_atomic_load_u32(&this->pdu_meta_data_->atomic_pdu_write_version[channel_id]);
             hako_atomic_store_u32(&this->pdu_meta_data_->atomic_pdu_read_version[asset_id][channel_id], write_ver);
             this->set_pdu_rbusy_status(asset_id, channel_id, false);
