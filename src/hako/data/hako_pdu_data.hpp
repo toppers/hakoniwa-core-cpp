@@ -11,6 +11,23 @@
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
+
+// Bytes of a PDU packet that are in use: its MetaData total_size when the packet
+// starts with valid MetaData (magic 0x12345678, version 1) and fits in len; else len.
+static inline size_t hako_pdu_packet_used_size(const char *packet, size_t len)
+{
+    if (packet == nullptr || len < 24) {
+        return len;
+    }
+    uint32_t magic = 0, version = 0, total = 0;
+    memcpy(&magic, packet, sizeof(magic));
+    memcpy(&version, packet + 4, sizeof(version));
+    memcpy(&total, packet + 16, sizeof(total));
+    if (magic != 0x12345678U || version != 1U || total < 24U || total > len) {
+        return len;
+    }
+    return static_cast<size_t>(total);
+}
 #include <algorithm>
 #include <limits>
 #ifdef HAKO_CORE_EXTENSION
@@ -398,6 +415,47 @@ namespace hako::data {
             }
             size_t off = static_cast<size_t>(off64);
             memcpy(pdu_data, &this->pdu_[off], len);
+            uint32_t write_ver = hako_atomic_load_u32(&this->pdu_meta_data_->atomic_pdu_write_version[channel_id]);
+            hako_atomic_store_u32(&this->pdu_meta_data_->atomic_pdu_read_version[asset_id][channel_id], write_ver);
+            this->set_pdu_rbusy_status(asset_id, channel_id, false);
+            return true;
+        }
+        // read_pdu() that copies only the bytes in use (hako_pdu_packet_used_size of the channel).
+        bool read_pdu_used(HakoAssetIdType asset_id, HakoPduChannelIdType channel_id, char *pdu_data, size_t len)
+        {
+            if (channel_id >= HAKO_PDU_CHANNEL_MAX) {
+                HAKO_LOG_ERROR("channel_id >= MAX(%d) channel_id = %d len = %d", HAKO_PDU_CHANNEL_MAX, channel_id, len);
+                return false;
+            }
+            else if (len > this->pdu_meta_data_->channel[channel_id].size) {
+                HAKO_LOG_ERROR("len > channel_size(%d) channel_id = %d len = %d", this->pdu_meta_data_->channel[channel_id].size, channel_id, len);
+                return false;
+            }
+            else if (this->pdu_ == nullptr) {
+#ifdef FIX_PDU_CREATE_TIMING
+                HAKO_LOG_ERROR("PDU is not created yet");
+                return false;
+#else
+                this->load();
+#endif
+            }
+            int spins = 0;
+            while (true) {
+                this->set_pdu_rbusy_status(asset_id, channel_id, true);
+                if (this->is_pdu_wbusy(channel_id)) {
+                    this->set_pdu_rbusy_status(asset_id, channel_id, false);
+                    hako_cpu_relax_backoff(spins);
+                    continue;
+                }
+                break;
+            }
+            uint64_t off64 = this->pdu_meta_data_->channel[channel_id].offset;
+            if (off64 > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+                this->set_pdu_rbusy_status(asset_id, channel_id, false);
+                return false;
+            }
+            size_t off = static_cast<size_t>(off64);
+            memcpy(pdu_data, &this->pdu_[off], hako_pdu_packet_used_size(&this->pdu_[off], len));
             uint32_t write_ver = hako_atomic_load_u32(&this->pdu_meta_data_->atomic_pdu_write_version[channel_id]);
             hako_atomic_store_u32(&this->pdu_meta_data_->atomic_pdu_read_version[asset_id][channel_id], write_ver);
             this->set_pdu_rbusy_status(asset_id, channel_id, false);
