@@ -23,6 +23,14 @@ static inline size_t hako_win_lock_size(const WinHandleType *whp)
 
 int  win_open_rw(const char* filepath, WinHandleType *whp)
 {
+    return win_open_rw(filepath, whp, nullptr);
+}
+
+int  win_open_rw(const char* filepath, WinHandleType *whp, DWORD *open_error)
+{
+    if (open_error != nullptr) {
+        *open_error = ERROR_SUCCESS;
+    }
     whp->locked_size = 0;
     wchar_t wfile[4096];
     win_filepath(filepath, wfile);
@@ -36,7 +44,10 @@ int  win_open_rw(const char* filepath, WinHandleType *whp)
                     0//hTemplateFile
                     );
     if (whp->handle == INVALID_HANDLE_VALUE) {
-        //printf("ERROR: win_open_rw(): CreateFileW() error\n");
+        const DWORD error = GetLastError();
+        if (open_error != nullptr) {
+            *open_error = error;
+        }
         return -1;
     }
     LARGE_INTEGER file_size;

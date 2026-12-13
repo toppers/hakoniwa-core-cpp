@@ -51,6 +51,15 @@ HakoFlockObjectType* hako_flock_create(
 
 HakoFlockObjectType* hako_flock_open(std::string &filepath)
 {
+    return hako_flock_open(filepath, nullptr);
+}
+
+HakoFlockObjectType* hako_flock_open(
+    std::string &filepath, HakoFlockOpenError *error)
+{
+    if (error != nullptr) {
+        *error = HakoFlockOpenError::System;
+    }
     HakoFlockFileHandleObjectType *handle = (HakoFlockFileHandleObjectType *)malloc(sizeof(HakoFlockFileHandleObjectType));
     if (handle == nullptr) {
         return nullptr;
@@ -59,19 +68,20 @@ HakoFlockObjectType* hako_flock_open(std::string &filepath)
     handle->flock_obj.lock_count = 0;
     handle->flock_obj.created = false;
     handle->flock_obj.obj = nullptr;
-    struct stat stbuf;
-    int ret = stat(filepath.c_str(), &stbuf);
-    if (ret < 0) {
-        free(handle);
-        fprintf(stderr, "ERROR: can not open flock file:%s\n", filepath.c_str());
-        return nullptr;
-    }
     handle->flock_obj.obj = handle;
     handle->fd = open(filepath.c_str(), O_RDWR);
     if (handle->fd < 0) {
-        fprintf(stderr, "ERROR: can not open flock file:%s\n", filepath.c_str());
+        const int open_error = errno;
+        if (error != nullptr && open_error == ENOENT) {
+            *error = HakoFlockOpenError::NotFound;
+        } else {
+            fprintf(stderr, "ERROR: can not open flock file:%s\n", filepath.c_str());
+        }
         hako_flock_destroy(&handle->flock_obj);
         return nullptr;
+    }
+    if (error != nullptr) {
+        *error = HakoFlockOpenError::None;
     }
     return &handle->flock_obj;
 }

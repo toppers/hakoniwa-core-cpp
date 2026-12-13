@@ -30,6 +30,10 @@ enum class MasterLockState : uint32_t {
     Acquiring = 1,
     Locked = 2,
     Releasing = 3,
+    /* Reported by inspection only, never stored in flock.bin: the configured
+     * runtime directory has neither flock.bin nor any other runtime file
+     * (mmap-0x*.bin, pdu_init.lock, pro_init.lock) at inspection time. */
+    Absent = 4,
 };
 
 struct MasterLockInspection {
@@ -68,7 +72,8 @@ private:
 /*
  * Inspect the mmap master lock without taking the logical master lock.
  * By default the OS file lock is attempted once. force_wait=true allows a
- * bounded wait controlled by timeout_ms.
+ * bounded wait controlled by timeout_ms. Requires a valid mmap configuration.
+ * ABSENT describes the lock file, not the liveness of a simulation session.
  */
 MasterLockInspection inspect_master_lock(uint32_t timeout_ms, bool force_wait);
 

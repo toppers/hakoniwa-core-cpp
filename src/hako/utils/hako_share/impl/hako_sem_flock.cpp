@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 
@@ -56,15 +57,94 @@ uint64_t metadata_checksum(const MasterLockMetadataV1& metadata)
     return hash;
 }
 
-std::string flock_path()
+std::string flock_path(bool require_configured_mmap = false)
 {
     HakoConfigType config;
     hako_config_load(config);
+    if (require_configured_mmap &&
+        (!config.param.is_object() ||
+         !config.param.contains("shm_type") ||
+         config.param["shm_type"] != "mmap" ||
+         !config.param.contains("core_mmap_path") ||
+         !config.param["core_mmap_path"].is_string())) {
+        throw std::runtime_error("inspection requires a valid mmap core_mmap_path");
+    }
     if (config.param == nullptr) {
         return "./flock";
     }
     const std::string core_mmap_path = config.param["core_mmap_path"];
+    if (require_configured_mmap &&
+        (core_mmap_path.empty() ||
+         core_mmap_path.find('\0') != std::string::npos)) {
+        throw std::runtime_error("inspection requires a valid mmap core_mmap_path");
+    }
     return core_mmap_path + "/flock.bin";
+}
+
+/* Called only after the actual open reports a missing file. A missing or
+ * invalid parent, dangling link, or other filesystem error is not evidence
+ * of an absent lock in a configured runtime directory. */
+bool is_missing_flock_leaf(const std::string& filepath)
+{
+    const std::filesystem::path path(filepath);
+    std::error_code error;
+    const auto root = std::filesystem::symlink_status(path.parent_path(), error);
+    if (error || root.type() != std::filesystem::file_type::directory) {
+        return false;
+    }
+    const auto leaf = std::filesystem::symlink_status(path, error);
+    return leaf.type() == std::filesystem::file_type::not_found &&
+        (!error || error == std::errc::no_such_file_or_directory);
+}
+
+bool is_hex_digit(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/* The runtime file set that `hako-cmd recover` removes, minus flock.bin:
+ * Core shared-memory segments (mmap-0x<key>.bin) and the PDU/PRO
+ * initialization locks. A runtime directory that still holds any of them
+ * without flock.bin is not clean: a live session may still hold the lock on
+ * an unlinked flock.bin, so a new master could start a second session. */
+bool is_runtime_file_name(const std::string& name)
+{
+    if (name == "pdu_init.lock" || name == "pro_init.lock") {
+        return true;
+    }
+    const std::string prefix = "mmap-0x";
+    const std::string suffix = ".bin";
+    if (name.size() <= prefix.size() + suffix.size() ||
+        name.compare(0, prefix.size(), prefix) != 0 ||
+        name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        return false;
+    }
+    for (size_t i = prefix.size(); i < name.size() - suffix.size(); ++i) {
+        if (!is_hex_digit(name[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Returns false when the directory cannot be enumerated. On success,
+ * *leftover is the first runtime file found, or empty when there is none. */
+bool find_leftover_runtime_file(const std::filesystem::path& directory,
+                                std::string* leftover)
+{
+    leftover->clear();
+    std::error_code error;
+    std::filesystem::directory_iterator it(directory, error);
+    const std::filesystem::directory_iterator end;
+    while (!error && it != end) {
+        const std::string name = it->path().filename().string();
+        if (is_runtime_file_name(name)) {
+            *leftover = name;
+            return true;
+        }
+        it.increment(error);
+    }
+    return !error;
 }
 
 void ensure_flock_loaded()
@@ -375,6 +455,7 @@ const char* hako::utils::sem::flock::master_lock_state_name(
     case MasterLockState::Acquiring: return "ACQUIRING";
     case MasterLockState::Locked: return "LOCKED";
     case MasterLockState::Releasing: return "RELEASING";
+    case MasterLockState::Absent: return "ABSENT";
     }
     return "INVALID";
 }
@@ -400,16 +481,43 @@ hako::utils::sem::flock::inspect_master_lock(uint32_t timeout_ms, bool force_wai
     MasterLockInspection result{};
     std::string filepath;
     try {
-        filepath = flock_path();
+        filepath = flock_path(true);
     }
     catch (const std::exception& e) {
+        result.unknown_cause = MasterLockUnknownCause::System;
         result.reason = e.what();
         return result;
     }
-    HakoFlockObjectType *handle = hako_flock_open(filepath);
+    HakoFlockOpenError open_error;
+    HakoFlockObjectType *handle = hako_flock_open(filepath, &open_error);
     if (handle == nullptr) {
         result.unknown_cause = MasterLockUnknownCause::System;
         result.reason = "flock.bin cannot be opened";
+        try {
+            if (open_error == HakoFlockOpenError::NotFound &&
+                is_missing_flock_leaf(filepath)) {
+                std::string leftover;
+                const std::filesystem::path directory =
+                    std::filesystem::path(filepath).parent_path();
+                if (!find_leftover_runtime_file(directory, &leftover)) {
+                    result.reason =
+                        "flock.bin does not exist and the runtime directory cannot be enumerated";
+                }
+                else if (!leftover.empty()) {
+                    result.reason =
+                        "flock.bin does not exist but runtime file remains: " + leftover;
+                }
+                else {
+                    result.health = MasterLockHealth::Ok;
+                    result.state = MasterLockState::Absent;
+                    result.unknown_cause = MasterLockUnknownCause::None;
+                    result.reason = "flock.bin does not exist";
+                }
+            }
+        }
+        catch (const std::exception& e) {
+            result.reason = e.what();
+        }
         return result;
     }
     try {

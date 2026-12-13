@@ -16,7 +16,11 @@ typedef struct {
 extern HakoFlockObjectType* hako_flock_create(
     std::string &filepath,
     uint64_t create_size = static_cast<uint64_t>(sizeof(int)) * HAKO_CONFIG_MAX_SEM);
+enum class HakoFlockOpenError { None, NotFound, System };
 extern HakoFlockObjectType* hako_flock_open(std::string &filepath);
+/* Capture the open outcome before logging or cleanup can overwrite it. */
+extern HakoFlockObjectType* hako_flock_open(
+    std::string &filepath, HakoFlockOpenError *error);
 extern void hako_flock_acquire(HakoFlockObjectType *handle);
 /* Returns 0 when acquired, 1 when busy, and -1 on another error. */
 extern int hako_flock_try_acquire(HakoFlockObjectType *handle);

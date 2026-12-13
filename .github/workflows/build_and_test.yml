@@ -52,8 +52,22 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          # Fail the step on any native command failure (pwsh otherwise
+          # continues and reports success).
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Use the installed MSVC through a developer shell and an explicit
+          # generator: this CMake may not know the runner's Visual Studio
+          # version, and its fallback had no compiler.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation `
+            -DevCmdArguments "-arch=x64 -host_arch=x64"
           $toolchain = "$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake"
-          cmake -S . -B cmake-build -Dtest=true -Ddebug=true -Dgcov=false `
+          cmake -S . -B cmake-build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Debug `
+            -Dtest=true -Ddebug=true -Dgcov=false `
             -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DVCPKG_TARGET_TRIPLET=x64-windows
-          cmake --build cmake-build --config Debug
-          ctest --test-dir cmake-build -C Debug --output-on-failure
+          cmake --build cmake-build
+          ctest --test-dir cmake-build -C Debug --output-on-failure --no-tests=error
