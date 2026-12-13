@@ -237,6 +237,21 @@ TEST(HakoFlockWaitTest, MasterLockMetadataTracksNormalAcquireAndRelease)
     destroy(sem_id);
 }
 
+TEST(HakoFlockWaitTest, MissingFlockFileIsReportedAsOkAbsent)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    auto value = inspect_master_lock(100, false);
+    EXPECT_EQ(value.health, MasterLockHealth::Ok);
+    EXPECT_EQ(value.state, MasterLockState::Absent);
+    EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::None);
+    EXPECT_STREQ(master_lock_state_name(value.state), "ABSENT");
+
+    value = inspect_master_lock(100, true);
+    EXPECT_EQ(value.health, MasterLockHealth::Ok);
+    EXPECT_EQ(value.state, MasterLockState::Absent);
+}
+
 TEST(HakoFlockWaitTest, CleanMasterStartResetsStaleAssetSemaphore)
 {
     using namespace hako::utils::sem::flock;

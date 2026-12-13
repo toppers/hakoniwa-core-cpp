@@ -30,6 +30,9 @@ enum class MasterLockState : uint32_t {
     Acquiring = 1,
     Locked = 2,
     Releasing = 3,
+    /* Reported by inspection only, never stored in flock.bin: the file does
+     * not exist, so no master has ever held the lock there. */
+    Absent = 4,
 };
 
 struct MasterLockInspection {

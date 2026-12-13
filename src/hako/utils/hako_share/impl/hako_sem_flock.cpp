@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 
@@ -375,6 +376,7 @@ const char* hako::utils::sem::flock::master_lock_state_name(
     case MasterLockState::Acquiring: return "ACQUIRING";
     case MasterLockState::Locked: return "LOCKED";
     case MasterLockState::Releasing: return "RELEASING";
+    case MasterLockState::Absent: return "ABSENT";
     }
     return "INVALID";
 }
@@ -404,6 +406,17 @@ hako::utils::sem::flock::inspect_master_lock(uint32_t timeout_ms, bool force_wai
     }
     catch (const std::exception& e) {
         result.reason = e.what();
+        return result;
+    }
+    // A fresh or recovered runtime directory has no flock.bin. No master has
+    // held the lock there, so there is no owner that could be dead: report
+    // OK/ABSENT. Any other failure to open the file stays UNKNOWN (System).
+    std::error_code status_error;
+    const auto status = std::filesystem::status(filepath, status_error);
+    if (status.type() == std::filesystem::file_type::not_found) {
+        result.health = MasterLockHealth::Ok;
+        result.state = MasterLockState::Absent;
+        result.reason = "flock.bin does not exist";
         return result;
     }
     HakoFlockObjectType *handle = hako_flock_open(filepath);

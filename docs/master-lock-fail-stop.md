@@ -66,7 +66,7 @@ translate it to that API's established failure representation.
 
 | On-disk/session state | `check` | Runtime `master_lock()` | Supported action |
 | --- | --- | --- | --- |
-| no `flock.bin` | `UNKNOWN` until a runtime creates it | a new v1 file is atomically created and initialized | normal start |
+| no `flock.bin` | `OK` with state `ABSENT` (other open failures, such as permissions, stay `UNKNOWN`) | a new v1 file is atomically created and initialized | normal start |
 | valid v1, unlocked | `OK` | acquires normally | normal start/join |
 | valid v1, live owner | `OK`, `LOCKED` | waits; bounded callers may time out | wait or stop the live session |
 | valid v1, confirmed dead or PID-reused owner | `ABORT` | typed `ABORT` error | preserve evidence, stop all processes, then `hako-cmd recover` (Core PRO), then start |
