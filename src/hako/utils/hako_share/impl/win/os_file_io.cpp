@@ -1,8 +1,23 @@
 #include "types/hako_types.hpp"
 #include "types/win/os_file_io.hpp"
 #include "utils/hako_assert.hpp"
+#include "utils/hako_share/impl/hako_utf8_path.hpp"
 #include <stdio.h>
 #include <limits>
+#include <string>
+
+/* Paths reaching this file are UTF-8 (see hako_utf8_path.hpp). When the
+ * conversion fails, leave no handle behind and fail like an invalid name,
+ * instead of opening or creating a file under some other decoding. */
+static bool hako_win_path(const char* filepath, WinHandleType *whp, std::wstring *wfile)
+{
+    if (filepath != nullptr && hako_utf8_to_wide(filepath, wfile)) {
+        return true;
+    }
+    whp->handle = INVALID_HANDLE_VALUE;
+    SetLastError(ERROR_INVALID_NAME);
+    return false;
+}
 
 static inline DWORD hako_win_low32(size_t value)
 {
@@ -32,10 +47,15 @@ int  win_open_rw(const char* filepath, WinHandleType *whp, DWORD *open_error)
         *open_error = ERROR_SUCCESS;
     }
     whp->locked_size = 0;
-    wchar_t wfile[4096];
-    win_filepath(filepath, wfile);
+    std::wstring wfile;
+    if (!hako_win_path(filepath, whp, &wfile)) {
+        if (open_error != nullptr) {
+            *open_error = ERROR_INVALID_NAME;
+        }
+        return -1;
+    }
     whp->handle = CreateFileW(
-                    wfile, //lpFileName
+                    wfile.c_str(), //lpFileName
                     GENERIC_READ | GENERIC_WRITE, //dwDesiredAccess
                     FILE_SHARE_READ| FILE_SHARE_WRITE, //dwShareMode
                     0, //lpSecurityAttributes
@@ -69,10 +89,13 @@ int  win_open_rw(const char* filepath, WinHandleType *whp, DWORD *open_error)
 int  win_create_rw(const char* filepath, WinHandleType *whp)
 {
     whp->locked_size = 0;
-    wchar_t wfile[4096];
-    win_filepath(filepath, wfile);
+    std::wstring wfile;
+    if (!hako_win_path(filepath, whp, &wfile)) {
+        printf("ERROR: win_create_rw(): path is not valid UTF-8\n");
+        return -1;
+    }
     whp->handle = CreateFileW(
-                    wfile, //lpFileName
+                    wfile.c_str(), //lpFileName
                     GENERIC_READ | GENERIC_WRITE, //dwDesiredAccess
                     FILE_SHARE_READ| FILE_SHARE_WRITE, //dwShareMode
                     0, //lpSecurityAttributes
@@ -113,10 +136,12 @@ int  win_create_rw(const char* filepath, WinHandleType *whp)
 int win_create_new_rw(const char* filepath, WinHandleType *whp)
 {
     whp->locked_size = 0;
-    wchar_t wfile[4096];
-    win_filepath(filepath, wfile);
+    std::wstring wfile;
+    if (!hako_win_path(filepath, whp, &wfile)) {
+        return -1;
+    }
     whp->handle = CreateFileW(
-        wfile,
+        wfile.c_str(),
         GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr,

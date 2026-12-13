@@ -15,8 +15,11 @@ typedef struct {
     size_t locked_size;
 } WinHandleType;
 
+/* filepath is UTF-8. A path that is not valid UTF-8 fails like an invalid
+ * name (ERROR_INVALID_NAME); it is never decoded in another code page. */
 extern int  win_open_rw(const char* filepath, WinHandleType *whp);
-/* Reports CreateFileW's error, or ERROR_SUCCESS if failure occurred elsewhere. */
+/* Reports CreateFileW's error, ERROR_INVALID_NAME for a path that is not
+ * valid UTF-8, or ERROR_SUCCESS if failure occurred elsewhere. */
 extern int  win_open_rw(const char* filepath, WinHandleType *whp, DWORD *open_error);
 extern int  win_create_rw(const char* filepath, WinHandleType *whp);
 /* Like win_create_rw, but fails instead of truncating when the file exists. */
@@ -32,10 +35,5 @@ extern int win_flock_try_acquire(WinHandleType *whp);
 extern int win_flock_release(WinHandleType *whp);
 extern int win_pwrite(WinHandleType *whp, const void* buf, size_t count, off_t offset);
 extern int win_pread(WinHandleType *whp, void* buf, size_t count, off_t offset);
-
-static inline void win_filepath(const char* src, wchar_t *dst) 
-{
-    mbstowcs(dst, src, strlen(src) + 1);
-}
 
 #endif /* _WINDOWS_FILE_IO_HPP_ */

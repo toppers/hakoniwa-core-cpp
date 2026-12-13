@@ -1,5 +1,6 @@
 #include "utils/hako_share/impl/hako_flock.hpp"
 #include "utils/hako_share/impl/hako_flock_wait.hpp"
+#include "utils/hako_share/impl/hako_utf8_path.hpp"
 
 #include <cerrno>
 #include <chrono>
@@ -15,6 +16,10 @@ typedef struct {
 HakoFlockObjectType* hako_flock_create(
     std::string &filepath, uint64_t create_size)
 {
+    if (hako_path_has_embedded_nul(filepath)) {
+        fprintf(stderr, "ERROR: path contains a NUL character\n");
+        return nullptr;
+    }
     HakoFlockFileHandleObjectType *handle = (HakoFlockFileHandleObjectType *)malloc(sizeof(HakoFlockFileHandleObjectType));
     if (handle == nullptr) {
         return nullptr;
@@ -59,6 +64,10 @@ HakoFlockObjectType* hako_flock_open(
 {
     if (error != nullptr) {
         *error = HakoFlockOpenError::System;
+    }
+    if (hako_path_has_embedded_nul(filepath)) {
+        fprintf(stderr, "ERROR: path contains a NUL character\n");
+        return nullptr;
     }
     HakoFlockFileHandleObjectType *handle = (HakoFlockFileHandleObjectType *)malloc(sizeof(HakoFlockFileHandleObjectType));
     if (handle == nullptr) {
