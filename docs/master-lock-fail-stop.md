@@ -66,7 +66,8 @@ translate it to that API's established failure representation.
 
 | On-disk/session state | `check` | Runtime `master_lock()` | Supported action |
 | --- | --- | --- | --- |
-| no `flock.bin` | `OK` with state `ABSENT` (other open failures, such as permissions, stay `UNKNOWN`) | a new v1 file is atomically created and initialized | normal start |
+| no `flock.bin` in an existing configured mmap directory | `OK` with state `ABSENT` | a new v1 file is atomically created and initialized | normal start |
+| missing/invalid mmap configuration or directory, dangling lock-file link, or other open failure | `UNKNOWN` (System) | not a clean runtime directory | fix configuration or filesystem error |
 | valid v1, unlocked | `OK` | acquires normally | normal start/join |
 | valid v1, live owner | `OK`, `LOCKED` | waits; bounded callers may time out | wait or stop the live session |
 | valid v1, confirmed dead or PID-reused owner | `ABORT` | typed `ABORT` error | preserve evidence, stop all processes, then `hako-cmd recover` (Core PRO), then start |
@@ -74,6 +75,14 @@ translate it to that API's established failure representation.
 | legacy counter-only file | `UNKNOWN` | typed `UNKNOWN` error | upgrade procedure below (`hako-cmd recover` clears it) |
 | incomplete/corrupt/unsupported metadata | `UNKNOWN` | typed `UNKNOWN` error | preserve evidence and investigate; do not rewrite automatically |
 | OS file lock is busy during `check` | `UNKNOWN` immediately | waits only according to the caller's bounded-wait policy | retry diagnosis; do not infer owner death |
+
+`ABSENT` is an inspection-only state and is never stored in v1 metadata.
+It requires an actual missing-file open result and a valid existing runtime
+directory with no lock-file entry. It does not establish that no other
+runtime files or live processes exist, or authorize recovery: inspection is
+a point-in-time diagnostic, not an atomic start/recovery guard. The runtime
+legacy default path is unchanged; inspection requires a valid mmap
+configuration rather than treating a missing configuration as a clean runtime.
 
 The new runtime does not support mixed legacy and v1 writers. A process that
 opened the counter-only format before an upgrade can still modify counters

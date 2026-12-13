@@ -16,6 +16,8 @@ typedef struct {
 } WinHandleType;
 
 extern int  win_open_rw(const char* filepath, WinHandleType *whp);
+/* Reports CreateFileW's error, or ERROR_SUCCESS if failure occurred elsewhere. */
+extern int  win_open_rw(const char* filepath, WinHandleType *whp, DWORD *open_error);
 extern int  win_create_rw(const char* filepath, WinHandleType *whp);
 /* Like win_create_rw, but fails instead of truncating when the file exists. */
 extern int  win_create_new_rw(const char* filepath, WinHandleType *whp);

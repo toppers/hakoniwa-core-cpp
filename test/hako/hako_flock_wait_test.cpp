@@ -77,6 +77,16 @@ public:
 #endif
     }
 
+    const std::filesystem::path& directory() const { return directory_; }
+    const std::filesystem::path& config_path() const { return config_path_; }
+
+    void set_runtime_path(const std::filesystem::path& path)
+    {
+        std::ofstream config(config_path_);
+        config << "{\"shm_type\":\"mmap\",\"core_mmap_path\":\""
+               << path.generic_string() << "\"}";
+    }
+
     ~MmapConfigDirectory()
     {
 #ifdef _WIN32
@@ -250,6 +260,87 @@ TEST(HakoFlockWaitTest, MissingFlockFileIsReportedAsOkAbsent)
     value = inspect_master_lock(100, true);
     EXPECT_EQ(value.health, MasterLockHealth::Ok);
     EXPECT_EQ(value.state, MasterLockState::Absent);
+    EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::None);
+    EXPECT_EQ(value.counter, -1);
+    EXPECT_EQ(value.owner_pid, 0);
+    EXPECT_FALSE(std::filesystem::exists(config.directory() / "flock.bin"));
+}
+
+namespace {
+void expect_unknown_system_inspection()
+{
+    using namespace hako::utils::sem::flock;
+    for (bool force_wait : {false, true}) {
+        const auto value = inspect_master_lock(100, force_wait);
+        EXPECT_EQ(value.health, MasterLockHealth::Unknown);
+        EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::System);
+        EXPECT_NE(value.state, MasterLockState::Absent);
+    }
+}
+} // namespace
+
+TEST(HakoFlockWaitTest, MissingRuntimeDirectoryIsNotAbsent)
+{
+    MmapConfigDirectory config;
+    config.set_runtime_path(config.directory() / "missing");
+    expect_unknown_system_inspection();
+}
+
+TEST(HakoFlockWaitTest, NonDirectoryRuntimePathIsNotAbsent)
+{
+    MmapConfigDirectory config;
+    const auto file = config.directory() / "not-a-directory";
+    std::ofstream(file).close();
+    config.set_runtime_path(file);
+    expect_unknown_system_inspection();
+}
+
+TEST(HakoFlockWaitTest, MissingConfigurationIsNotAbsent)
+{
+    MmapConfigDirectory config;
+    ASSERT_TRUE(std::filesystem::remove(config.config_path()));
+    expect_unknown_system_inspection();
+}
+
+TEST(HakoFlockWaitTest, InvalidConfigurationIsNotAbsent)
+{
+    MmapConfigDirectory config;
+    std::ofstream(config.config_path()) << "{invalid";
+    expect_unknown_system_inspection();
+    std::ofstream(config.config_path()) << "{\"shm_type\":\"shm\"}";
+    expect_unknown_system_inspection();
+}
+
+TEST(HakoFlockWaitTest, DirectoryInPlaceOfFlockIsNotAbsent)
+{
+    MmapConfigDirectory config;
+    ASSERT_TRUE(std::filesystem::create_directory(config.directory() / "flock.bin"));
+    expect_unknown_system_inspection();
+}
+
+TEST(HakoFlockWaitTest, DanglingFlockSymlinkIsNotAbsent)
+{
+    MmapConfigDirectory config;
+    std::error_code error;
+    std::filesystem::create_symlink(
+        config.directory() / "missing", config.directory() / "flock.bin", error);
+    if (error) {
+        GTEST_SKIP() << "symlink creation unavailable: " << error.message();
+    }
+    expect_unknown_system_inspection();
+}
+
+TEST(HakoFlockWaitTest, ExistingCorruptFlockIsNotAbsent)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    std::ofstream(config.directory() / "flock.bin").close();
+    for (bool force_wait : {false, true}) {
+        const auto value = inspect_master_lock(100, force_wait);
+        EXPECT_EQ(value.health, MasterLockHealth::Unknown);
+        EXPECT_NE(value.state, MasterLockState::Absent);
+        EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::Corrupt);
+    }
 }
 
 TEST(HakoFlockWaitTest, CleanMasterStartResetsStaleAssetSemaphore)

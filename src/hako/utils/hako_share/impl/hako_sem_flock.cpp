@@ -57,15 +57,44 @@ uint64_t metadata_checksum(const MasterLockMetadataV1& metadata)
     return hash;
 }
 
-std::string flock_path()
+std::string flock_path(bool require_configured_mmap = false)
 {
     HakoConfigType config;
     hako_config_load(config);
+    if (require_configured_mmap &&
+        (!config.param.is_object() ||
+         !config.param.contains("shm_type") ||
+         config.param["shm_type"] != "mmap" ||
+         !config.param.contains("core_mmap_path") ||
+         !config.param["core_mmap_path"].is_string())) {
+        throw std::runtime_error("inspection requires a valid mmap core_mmap_path");
+    }
     if (config.param == nullptr) {
         return "./flock";
     }
     const std::string core_mmap_path = config.param["core_mmap_path"];
+    if (require_configured_mmap &&
+        (core_mmap_path.empty() ||
+         core_mmap_path.find('\0') != std::string::npos)) {
+        throw std::runtime_error("inspection requires a valid mmap core_mmap_path");
+    }
     return core_mmap_path + "/flock.bin";
+}
+
+/* Called only after the actual open reports a missing file. A missing or
+ * invalid parent, dangling link, or other filesystem error is not evidence
+ * of an absent lock in a configured runtime directory. */
+bool is_missing_flock_leaf(const std::string& filepath)
+{
+    const std::filesystem::path path(filepath);
+    std::error_code error;
+    const auto root = std::filesystem::symlink_status(path.parent_path(), error);
+    if (error || root.type() != std::filesystem::file_type::directory) {
+        return false;
+    }
+    const auto leaf = std::filesystem::symlink_status(path, error);
+    return leaf.type() == std::filesystem::file_type::not_found &&
+        (!error || error == std::errc::no_such_file_or_directory);
 }
 
 void ensure_flock_loaded()
@@ -402,27 +431,30 @@ hako::utils::sem::flock::inspect_master_lock(uint32_t timeout_ms, bool force_wai
     MasterLockInspection result{};
     std::string filepath;
     try {
-        filepath = flock_path();
+        filepath = flock_path(true);
     }
     catch (const std::exception& e) {
+        result.unknown_cause = MasterLockUnknownCause::System;
         result.reason = e.what();
         return result;
     }
-    // A fresh or recovered runtime directory has no flock.bin. No master has
-    // held the lock there, so there is no owner that could be dead: report
-    // OK/ABSENT. Any other failure to open the file stays UNKNOWN (System).
-    std::error_code status_error;
-    const auto status = std::filesystem::status(filepath, status_error);
-    if (status.type() == std::filesystem::file_type::not_found) {
-        result.health = MasterLockHealth::Ok;
-        result.state = MasterLockState::Absent;
-        result.reason = "flock.bin does not exist";
-        return result;
-    }
-    HakoFlockObjectType *handle = hako_flock_open(filepath);
+    HakoFlockOpenError open_error;
+    HakoFlockObjectType *handle = hako_flock_open(filepath, &open_error);
     if (handle == nullptr) {
         result.unknown_cause = MasterLockUnknownCause::System;
         result.reason = "flock.bin cannot be opened";
+        try {
+            if (open_error == HakoFlockOpenError::NotFound &&
+                is_missing_flock_leaf(filepath)) {
+                result.health = MasterLockHealth::Ok;
+                result.state = MasterLockState::Absent;
+                result.unknown_cause = MasterLockUnknownCause::None;
+                result.reason = "flock.bin does not exist";
+            }
+        }
+        catch (const std::exception& e) {
+            result.reason = e.what();
+        }
         return result;
     }
     try {
