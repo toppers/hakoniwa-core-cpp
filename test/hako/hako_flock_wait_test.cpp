@@ -13,11 +13,31 @@
 
 #include "utils/hako_share/impl/hako_flock.hpp"
 #include "utils/hako_share/impl/hako_flock_wait.hpp"
+#include "utils/hako_share/impl/hako_mmap.hpp"
 #include "utils/hako_share/hako_sem_flock.hpp"
 #include "utils/hako_share/hako_master_lock.hpp"
 #include "config/hako_config.hpp"
 
 namespace {
+
+/* cpp_core_config.json holds UTF-8. generic_string() would use the ANSI code
+ * page on Windows, so copy the UTF-8 bytes instead. This works whether
+ * generic_u8string() returns std::string (C++17) or std::u8string (C++20). */
+std::string utf8_string(const std::filesystem::path& path)
+{
+    const auto u8 = path.generic_u8string();
+    return std::string(u8.begin(), u8.end());
+}
+
+/* The Japanese directory names from issue #72 (U+7BB1 U+5EAD ... /
+ * U+5171 U+6709 ...). Written with universal character names, and this file
+ * stays ASCII, so the result does not depend on the source encoding the
+ * compiler assumes (cp932 on Japanese Windows). */
+std::filesystem::path japanese_runtime_subdir()
+{
+    return std::filesystem::path(u8"\u7BB1\u5EAD\u30C6\u30B9\u30C8") /
+           std::filesystem::path(u8"\u5171\u6709\u30E1\u30E2\u30EA");
+}
 
 class FlockFile {
 public:
@@ -66,7 +86,7 @@ public:
         std::ofstream config(config_path_);
         config << "{\n"
                << "  \"shm_type\": \"mmap\",\n"
-               << "  \"core_mmap_path\": \"" << directory_.generic_string() << "\"\n"
+               << "  \"core_mmap_path\": \"" << utf8_string(directory_) << "\"\n"
                << "}\n";
         const char* previous = std::getenv("HAKO_CONFIG_PATH");
         had_previous_ = previous != nullptr;
@@ -87,7 +107,7 @@ public:
     {
         std::ofstream config(config_path_);
         config << "{\"shm_type\":\"mmap\",\"core_mmap_path\":\""
-               << path.generic_string() << "\"}";
+               << utf8_string(path) << "\"}";
     }
 
     ~MmapConfigDirectory()
@@ -411,6 +431,136 @@ TEST(HakoFlockWaitTest, UnreadableRuntimeDirectoryIsNotAbsent)
     EXPECT_EQ(value.health, MasterLockHealth::Unknown);
     EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::System);
     EXPECT_NE(value.state, MasterLockState::Absent);
+}
+#endif
+
+/* Issue #72: core_mmap_path with non-ASCII (Japanese) characters. */
+TEST(HakoFlockWaitTest, MasterLockWorksUnderNonAsciiRuntimePath)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    const auto runtime = config.directory() / japanese_runtime_subdir();
+    ASSERT_TRUE(std::filesystem::create_directories(runtime));
+    config.set_runtime_path(runtime);
+
+    constexpr int32_t sem_id = 0x00FF;
+    ASSERT_GE(create(sem_id), 0);
+    /* The lock file must be in the configured directory, not at a path
+     * decoded in some other code page. */
+    EXPECT_TRUE(std::filesystem::exists(runtime / "flock.bin"));
+
+    auto value = inspect_master_lock(100, false);
+    EXPECT_EQ(value.health, MasterLockHealth::Ok) << value.reason;
+    EXPECT_EQ(value.state, MasterLockState::Unlocked);
+
+    master_lock(sem_id);
+    value = inspect_master_lock(100, false);
+    EXPECT_EQ(value.health, MasterLockHealth::Ok) << value.reason;
+    EXPECT_EQ(value.state, MasterLockState::Locked);
+    master_unlock(sem_id);
+    destroy(sem_id);
+}
+
+TEST(HakoFlockWaitTest, MissingFlockUnderNonAsciiRuntimePathIsAbsent)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    const auto runtime = config.directory() / japanese_runtime_subdir();
+    ASSERT_TRUE(std::filesystem::create_directories(runtime));
+    config.set_runtime_path(runtime);
+    for (bool force_wait : {false, true}) {
+        const auto value = inspect_master_lock(100, force_wait);
+        EXPECT_EQ(value.health, MasterLockHealth::Ok) << value.reason;
+        EXPECT_EQ(value.state, MasterLockState::Absent);
+    }
+}
+
+TEST(HakoFlockWaitTest, LeftoverRuntimeFileUnderNonAsciiRuntimePathIsReported)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    const auto runtime = config.directory() / japanese_runtime_subdir();
+    ASSERT_TRUE(std::filesystem::create_directories(runtime));
+    config.set_runtime_path(runtime);
+    std::ofstream(runtime / "mmap-0xff.bin").close();
+    const auto value = inspect_master_lock(100, false);
+    EXPECT_EQ(value.health, MasterLockHealth::Unknown);
+    EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::System);
+    EXPECT_NE(value.reason.find("mmap-0xff.bin"), std::string::npos) << value.reason;
+}
+
+/* Runtime file names are ASCII. A non-ASCII file a user left in the
+ * directory is unrelated and must not make the directory look unclean. */
+TEST(HakoFlockWaitTest, UnrelatedNonAsciiFileWithoutFlockIsStillAbsent)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    std::ofstream(config.directory() / std::filesystem::path(u8"\u30E1\u30E2.txt")).close();
+    const auto value = inspect_master_lock(100, false);
+    EXPECT_EQ(value.health, MasterLockHealth::Ok) << value.reason;
+    EXPECT_EQ(value.state, MasterLockState::Absent);
+}
+
+TEST(HakoFlockWaitTest, MmapCreateAndOpenUnderNonAsciiPath)
+{
+    MmapConfigDirectory config;
+    const auto runtime = config.directory() / japanese_runtime_subdir();
+    ASSERT_TRUE(std::filesystem::create_directories(runtime));
+    const auto file = runtime / "mmap-0xff.bin";
+    std::string filepath = utf8_string(file);
+
+    HakoMmapObjectType* created = hako_mmap_create(filepath, 4096);
+    ASSERT_NE(created, nullptr);
+    ASSERT_NE(created->mmap_addr, nullptr);
+    EXPECT_TRUE(std::filesystem::exists(file));
+    static_cast<char*>(created->mmap_addr)[0] = 'h';
+
+    HakoMmapObjectType* opened = hako_mmap_open(filepath);
+    ASSERT_NE(opened, nullptr);
+    ASSERT_NE(opened->mmap_addr, nullptr);
+    EXPECT_EQ(static_cast<char*>(opened->mmap_addr)[0], 'h');
+    hako_mmap_close(opened);
+    hako_mmap_close(created);
+}
+
+/* The old Windows conversion copied the path into a fixed 4096-character
+ * buffer without a bounds check. A long path must fail, not crash. */
+TEST(HakoFlockWaitTest, OverlongPathFailsWithoutCrashing)
+{
+    MmapConfigDirectory config;
+    const std::string base =
+        utf8_string(config.directory()) + "/" + std::string(5000, 'a');
+    std::string flock_path = base + "/flock.bin";
+    HakoFlockOpenError error = HakoFlockOpenError::None;
+    EXPECT_EQ(hako_flock_open(flock_path, &error), nullptr);
+    EXPECT_EQ(error, HakoFlockOpenError::System);
+    EXPECT_EQ(hako_flock_create(flock_path), nullptr);
+    std::string mmap_path = base + "/mmap-0xff.bin";
+    EXPECT_EQ(hako_mmap_create(mmap_path, 4096), nullptr);
+}
+
+#ifdef _WIN32
+/* Windows paths are UTF-16, so bytes that are not valid UTF-8 cannot name a
+ * file. They must fail the call, not open or create some other file. */
+TEST(HakoFlockWaitTest, InvalidUtf8PathIsRejectedOnWindows)
+{
+    MmapConfigDirectory config;
+    const std::string directory = utf8_string(config.directory());
+    std::string flock_path = directory + "/\xE7\xAE.lock"; /* truncated sequence */
+    HakoFlockOpenError error = HakoFlockOpenError::None;
+    EXPECT_EQ(hako_flock_open(flock_path, &error), nullptr);
+    EXPECT_EQ(error, HakoFlockOpenError::System);
+    EXPECT_EQ(hako_flock_create(flock_path), nullptr);
+    std::string mmap_path = directory + "/\xFF.bin";
+    EXPECT_EQ(hako_mmap_create(mmap_path, 4096), nullptr);
+
+    /* Nothing but the config file may have been created. */
+    size_t entries = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(config.directory())) {
+        (void)entry;
+        ++entries;
+    }
+    EXPECT_EQ(entries, 1u);
 }
 #endif
 

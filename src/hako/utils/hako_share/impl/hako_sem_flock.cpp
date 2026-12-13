@@ -3,6 +3,7 @@
 #include "utils/hako_share/impl/hako_flock.hpp"
 #include "utils/hako_share/impl/hako_flock_wait.hpp"
 #include "utils/hako_share/impl/hako_process_identity.hpp"
+#include "utils/hako_share/impl/hako_utf8_path.hpp"
 #include "utils/hako_config_loader.hpp"
 #include "utils/hako_assert.hpp"
 #include "config/hako_config.hpp"
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 
 #define HAKO_SEM_INX_MASTER 0
 #define HAKO_SEM_INX_ASSETS 1
@@ -84,9 +86,8 @@ std::string flock_path(bool require_configured_mmap = false)
 /* Called only after the actual open reports a missing file. A missing or
  * invalid parent, dangling link, or other filesystem error is not evidence
  * of an absent lock in a configured runtime directory. */
-bool is_missing_flock_leaf(const std::string& filepath)
+bool is_missing_flock_leaf(const std::filesystem::path& path)
 {
-    const std::filesystem::path path(filepath);
     std::error_code error;
     const auto root = std::filesystem::symlink_status(path.parent_path(), error);
     if (error || root.type() != std::filesystem::file_type::directory) {
@@ -127,6 +128,26 @@ bool is_runtime_file_name(const std::string& name)
     return true;
 }
 
+/* Runtime file names are ASCII. Read the name from the native string, which
+ * needs no conversion: path::string() converts to the ANSI code page on
+ * Windows and can fail for an unrelated non-ASCII file. Such a file is never
+ * a runtime file, so it is skipped. */
+bool ascii_file_name(const std::filesystem::path& path, std::string* name)
+{
+    using unit = std::filesystem::path::value_type;
+    name->clear();
+    /* Keep the filename alive: native() of the temporary would dangle. */
+    const std::filesystem::path file_name = path.filename();
+    for (const unit c : file_name.native()) {
+        const auto code = static_cast<std::make_unsigned_t<unit>>(c);
+        if (code > 0x7F) {
+            return false;
+        }
+        name->push_back(static_cast<char>(code));
+    }
+    return true;
+}
+
 /* Returns false when the directory cannot be enumerated. On success,
  * *leftover is the first runtime file found, or empty when there is none. */
 bool find_leftover_runtime_file(const std::filesystem::path& directory,
@@ -137,8 +158,8 @@ bool find_leftover_runtime_file(const std::filesystem::path& directory,
     std::filesystem::directory_iterator it(directory, error);
     const std::filesystem::directory_iterator end;
     while (!error && it != end) {
-        const std::string name = it->path().filename().string();
-        if (is_runtime_file_name(name)) {
+        std::string name;
+        if (ascii_file_name(it->path(), &name) && is_runtime_file_name(name)) {
             *leftover = name;
             return true;
         }
@@ -494,11 +515,13 @@ hako::utils::sem::flock::inspect_master_lock(uint32_t timeout_ms, bool force_wai
         result.unknown_cause = MasterLockUnknownCause::System;
         result.reason = "flock.bin cannot be opened";
         try {
+            /* filepath is UTF-8; a path that does not convert stays UNKNOWN. */
+            std::filesystem::path flock_fs_path;
             if (open_error == HakoFlockOpenError::NotFound &&
-                is_missing_flock_leaf(filepath)) {
+                hako_utf8_to_path(filepath, &flock_fs_path) &&
+                is_missing_flock_leaf(flock_fs_path)) {
                 std::string leftover;
-                const std::filesystem::path directory =
-                    std::filesystem::path(filepath).parent_path();
+                const std::filesystem::path directory = flock_fs_path.parent_path();
                 if (!find_leftover_runtime_file(directory, &leftover)) {
                     result.reason =
                         "flock.bin does not exist and the runtime directory cannot be enumerated";
