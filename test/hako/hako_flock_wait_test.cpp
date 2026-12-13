@@ -7,6 +7,9 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "utils/hako_share/impl/hako_flock.hpp"
 #include "utils/hako_share/impl/hako_flock_wait.hpp"
@@ -342,6 +345,74 @@ TEST(HakoFlockWaitTest, ExistingCorruptFlockIsNotAbsent)
         EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::Corrupt);
     }
 }
+
+TEST(HakoFlockWaitTest, LeftoverRuntimeFileWithoutFlockIsNotAbsent)
+{
+    using namespace hako::utils::sem::flock;
+    for (const char* name : {"mmap-0xff.bin", "mmap-0x1A.bin", "pdu_init.lock", "pro_init.lock"}) {
+        MmapConfigDirectory config;
+        std::ofstream(config.directory() / name).close();
+        for (bool force_wait : {false, true}) {
+            const auto value = inspect_master_lock(100, force_wait);
+            EXPECT_EQ(value.health, MasterLockHealth::Unknown) << name;
+            EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::System) << name;
+            EXPECT_NE(value.state, MasterLockState::Absent) << name;
+            EXPECT_NE(value.reason.find(name), std::string::npos) << value.reason;
+        }
+    }
+}
+
+TEST(HakoFlockWaitTest, UnrelatedFilesWithoutFlockAreStillAbsent)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    for (const char* name : {"mmap-0x.bin", "mmap-0xzz.bin", "mmap-0xff.bin.bak", "other.bin"}) {
+        std::ofstream(config.directory() / name).close();
+    }
+    const auto value = inspect_master_lock(100, false);
+    EXPECT_EQ(value.health, MasterLockHealth::Ok);
+    EXPECT_EQ(value.state, MasterLockState::Absent);
+}
+
+#ifndef _WIN32
+/* POSIX lets flock.bin be unlinked while a live master still holds the lock
+ * on it. Inspection must not then report a clean runtime directory. */
+TEST(HakoFlockWaitTest, LiveMasterWithDeletedFlockIsNotAbsent)
+{
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    constexpr int32_t sem_id = 0x00FF;
+    ASSERT_GE(create(sem_id), 0);
+    std::ofstream(config.directory() / "mmap-0xff.bin").close();
+    master_lock(sem_id);
+    ASSERT_TRUE(std::filesystem::remove(config.directory() / "flock.bin"));
+    const auto value = inspect_master_lock(100, false);
+    EXPECT_EQ(value.health, MasterLockHealth::Unknown);
+    EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::System);
+    EXPECT_NE(value.state, MasterLockState::Absent);
+    master_unlock(sem_id);
+    destroy(sem_id);
+}
+
+TEST(HakoFlockWaitTest, UnreadableRuntimeDirectoryIsNotAbsent)
+{
+    if (geteuid() == 0) {
+        GTEST_SKIP() << "directory permissions do not apply to root";
+    }
+    using namespace hako::utils::sem::flock;
+    MmapConfigDirectory config;
+    const auto runtime = config.directory() / "runtime";
+    ASSERT_TRUE(std::filesystem::create_directory(runtime));
+    /* Search-only: flock.bin lookups work, enumeration does not. */
+    std::filesystem::permissions(runtime, std::filesystem::perms::owner_exec);
+    config.set_runtime_path(runtime);
+    const auto value = inspect_master_lock(100, false);
+    std::filesystem::permissions(runtime, std::filesystem::perms::owner_all);
+    EXPECT_EQ(value.health, MasterLockHealth::Unknown);
+    EXPECT_EQ(value.unknown_cause, MasterLockUnknownCause::System);
+    EXPECT_NE(value.state, MasterLockState::Absent);
+}
+#endif
 
 TEST(HakoFlockWaitTest, CleanMasterStartResetsStaleAssetSemaphore)
 {

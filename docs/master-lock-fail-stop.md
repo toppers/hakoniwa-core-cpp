@@ -66,7 +66,8 @@ translate it to that API's established failure representation.
 
 | On-disk/session state | `check` | Runtime `master_lock()` | Supported action |
 | --- | --- | --- | --- |
-| no `flock.bin` in an existing configured mmap directory | `OK` with state `ABSENT` | a new v1 file is atomically created and initialized | normal start |
+| no `flock.bin` and no other runtime file in an existing configured mmap directory | `OK` with state `ABSENT` | a new v1 file is atomically created and initialized | normal start |
+| no `flock.bin`, but `mmap-0x*.bin`, `pdu_init.lock` or `pro_init.lock` remains, or the directory cannot be listed | `UNKNOWN` (System) | not a clean runtime directory | stop all processes, then `hako-cmd recover` (Core PRO) |
 | missing/invalid mmap configuration or directory, dangling lock-file link, or other open failure | `UNKNOWN` (System) | not a clean runtime directory | fix configuration or filesystem error |
 | valid v1, unlocked | `OK` | acquires normally | normal start/join |
 | valid v1, live owner | `OK`, `LOCKED` | waits; bounded callers may time out | wait or stop the live session |
@@ -78,8 +79,12 @@ translate it to that API's established failure representation.
 
 `ABSENT` is an inspection-only state and is never stored in v1 metadata.
 It requires an actual missing-file open result and a valid existing runtime
-directory with no lock-file entry. It does not establish that no other
-runtime files or live processes exist, or authorize recovery: inspection is
+directory with no lock-file entry and none of the other runtime files that
+`hako-cmd recover` removes (`mmap-0x*.bin`, `pdu_init.lock`, `pro_init.lock`).
+On POSIX a live master can keep holding the lock on an unlinked `flock.bin`;
+its shared-memory files remain, so inspection reports `UNKNOWN` rather than a
+clean directory in which a second master could start. `ABSENT` still does
+not establish that no live process exists, or authorize recovery: inspection is
 a point-in-time diagnostic, not an atomic start/recovery guard. The runtime
 legacy default path is unchanged; inspection requires a valid mmap
 configuration rather than treating a missing configuration as a clean runtime.

@@ -31,7 +31,8 @@ enum class MasterLockState : uint32_t {
     Locked = 2,
     Releasing = 3,
     /* Reported by inspection only, never stored in flock.bin: the configured
-     * runtime directory has no flock.bin at inspection time. */
+     * runtime directory has neither flock.bin nor any other runtime file
+     * (mmap-0x*.bin, pdu_init.lock, pro_init.lock) at inspection time. */
     Absent = 4,
 };
 
