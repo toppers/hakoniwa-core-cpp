@@ -17,6 +17,16 @@
  */
 bool hako_utf8_to_path(const std::string& utf8, std::filesystem::path* path);
 
+/*
+ * The flock and mmap backends pass filepath.c_str() to the OS, which stops at
+ * the first NUL. Check the whole std::string before that, so a path with an
+ * embedded NUL is rejected instead of naming the shorter path.
+ */
+inline bool hako_path_has_embedded_nul(const std::string& path)
+{
+    return path.find('\0') != std::string::npos;
+}
+
 #ifdef _WIN32
 bool hako_utf8_to_wide(const std::string& utf8, std::wstring* wide);
 #endif

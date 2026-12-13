@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #ifndef _WIN32
 #include <unistd.h>
@@ -563,6 +564,37 @@ TEST(HakoFlockWaitTest, InvalidUtf8PathIsRejectedOnWindows)
     EXPECT_EQ(entries, 1u);
 }
 #endif
+
+/* The OS calls take filepath.c_str(), which stops at the first NUL. A path
+ * with an embedded NUL must be rejected, not cut short so that it opens,
+ * resizes or creates the shorter path. */
+TEST(HakoFlockWaitTest, EmbeddedNulPathIsRejected)
+{
+    MmapConfigDirectory config;
+    const std::string directory = utf8_string(config.directory());
+    const auto existing = config.directory() / "target.bin";
+    std::ofstream(existing) << "keep";
+    const std::string nul(1, '\0');
+    std::string existing_with_nul = directory + "/target.bin" + nul + "x";
+    std::string new_with_nul = directory + "/created.bin" + nul + "x";
+
+    HakoFlockOpenError error = HakoFlockOpenError::None;
+    EXPECT_EQ(hako_flock_open(existing_with_nul, &error), nullptr);
+    EXPECT_EQ(error, HakoFlockOpenError::System);
+    EXPECT_EQ(hako_flock_open(existing_with_nul), nullptr);
+    EXPECT_EQ(hako_flock_create(existing_with_nul), nullptr);
+    EXPECT_EQ(hako_flock_create(new_with_nul), nullptr);
+    EXPECT_EQ(hako_mmap_open(existing_with_nul), nullptr);
+    EXPECT_EQ(hako_mmap_create(existing_with_nul, 4096), nullptr);
+    EXPECT_EQ(hako_mmap_create(new_with_nul, 4096), nullptr);
+
+    /* The existing file is untouched and nothing new was created. */
+    std::ifstream in(existing);
+    const std::string content((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+    EXPECT_EQ(content, "keep");
+    EXPECT_FALSE(std::filesystem::exists(config.directory() / "created.bin"));
+}
 
 TEST(HakoFlockWaitTest, CleanMasterStartResetsStaleAssetSemaphore)
 {

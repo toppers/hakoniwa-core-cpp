@@ -1,5 +1,7 @@
 #include "utils/hako_share/impl/hako_mmap.hpp"
 #include "types/win/os_file_io.hpp"
+#include "utils/hako_share/impl/hako_utf8_path.hpp"
+#include <cstdio>
 
 typedef struct {
     WinHandleType fd;
@@ -9,6 +11,10 @@ typedef struct {
 
 HakoMmapObjectType* hako_mmap_create(std::string &filepath, size_t size)
 {
+    if (hako_path_has_embedded_nul(filepath)) {
+        fprintf(stderr, "ERROR: path contains a NUL character\n");
+        return nullptr;
+    }
     HakoMmapFileHandleObjectType *handle = (HakoMmapFileHandleObjectType *)malloc(sizeof(HakoMmapFileHandleObjectType));
     if (handle == nullptr) {
         printf("ERROR: malloc() return error\n");
@@ -42,6 +48,10 @@ HakoMmapObjectType* hako_mmap_create(std::string &filepath, size_t size)
 
 HakoMmapObjectType* hako_mmap_open(std::string &filepath)
 {
+    if (hako_path_has_embedded_nul(filepath)) {
+        fprintf(stderr, "ERROR: path contains a NUL character\n");
+        return nullptr;
+    }
     HakoMmapFileHandleObjectType *handle = (HakoMmapFileHandleObjectType *)malloc(sizeof(HakoMmapFileHandleObjectType));
     if (handle == nullptr) {
         return nullptr;
