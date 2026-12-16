@@ -17,6 +17,7 @@
 #include "utils/hako_share/impl/hako_mmap.hpp"
 #include "utils/hako_share/hako_sem_flock.hpp"
 #include "utils/hako_share/hako_master_lock.hpp"
+#include "utils/hako_share/hako_shared_memory_factory.hpp"
 #include "config/hako_config.hpp"
 
 namespace {
@@ -106,9 +107,14 @@ public:
 
     void set_runtime_path(const std::filesystem::path& path)
     {
+        set_runtime_path_utf8(utf8_string(path));
+    }
+
+    void set_runtime_path_utf8(const std::string& path)
+    {
         std::ofstream config(config_path_);
         config << "{\"shm_type\":\"mmap\",\"core_mmap_path\":\""
-               << utf8_string(path) << "\"}";
+               << path << "\"}";
     }
 
     ~MmapConfigDirectory()
@@ -133,6 +139,29 @@ private:
     bool had_previous_ = false;
     std::string previous_;
 };
+
+/* Names the same directory with a path of exactly `length` UTF-8 bytes, by
+ * appending "/." components, so no deep directory tree is needed. This is a
+ * string because std::filesystem::path may collapse repeated separators. */
+std::string padded_path(const std::filesystem::path& directory, size_t length)
+{
+    std::string path = utf8_string(directory);
+    if ((length - path.size()) % 2 != 0) {
+        path += "/";
+    }
+    while (path.size() < length) {
+        path += "/.";
+    }
+    return path;
+}
+
+/* The mmap file path used to be built in a char[4096]. With this key and a
+ * 4085-byte core_mmap_path, "<path>/mmap-0x12345678.bin" was cut after 4095
+ * bytes to "<path>/mmap-0x12", which is still a valid path on Linux. */
+constexpr int32_t LONG_PATH_KEY = 0x12345678;
+constexpr size_t LONG_PATH_LENGTH = 4085;
+const char* const LONG_PATH_FILE = "mmap-0x12345678.bin";
+const char* const LONG_PATH_TRUNCATED_FILE = "mmap-0x12";
 
 } // namespace
 
@@ -538,6 +567,59 @@ TEST(HakoFlockWaitTest, OverlongPathFailsWithoutCrashing)
     EXPECT_EQ(hako_flock_create(flock_path), nullptr);
     std::string mmap_path = base + "/mmap-0xff.bin";
     EXPECT_EQ(hako_mmap_create(mmap_path, 4096), nullptr);
+}
+
+/* Whether the OS accepts the long path depends on the platform. Either way,
+ * the mmap file must have its full name, never a truncated one. */
+TEST(HakoFlockWaitTest, OverlongRuntimePathDoesNotCreateTruncatedMmapFile)
+{
+    MmapConfigDirectory config;
+    const std::string runtime = padded_path(config.directory(), LONG_PATH_LENGTH);
+    ASSERT_EQ(runtime.size(), LONG_PATH_LENGTH);
+    config.set_runtime_path_utf8(runtime);
+
+    auto shm = hako::utils::hako_shared_memory_create("mmap");
+    ASSERT_NE(shm, nullptr);
+    const int32_t result = shm->create_memory(LONG_PATH_KEY, 1024);
+#ifdef __linux__
+    EXPECT_EQ(result, -1); /* longer than PATH_MAX */
+#endif
+    EXPECT_EQ(result == 0,
+              std::filesystem::exists(config.directory() / LONG_PATH_FILE));
+    for (const auto& entry : std::filesystem::directory_iterator(config.directory())) {
+        const std::string name = utf8_string(entry.path().filename());
+        if (name.compare(0, 4, "mmap") == 0) {
+            EXPECT_EQ(name, LONG_PATH_FILE);
+        }
+    }
+    if (result == 0) {
+        shm->destroy_memory(LONG_PATH_KEY);
+    }
+}
+
+/* A valid segment under the truncated name belongs to something else, so
+ * loading the key must fail instead of returning that memory. */
+TEST(HakoFlockWaitTest, OverlongRuntimePathDoesNotLoadTruncatedMmapFile)
+{
+    MmapConfigDirectory config;
+    const auto segment = config.directory() / LONG_PATH_FILE;
+    const auto truncated = config.directory() / LONG_PATH_TRUNCATED_FILE;
+
+    auto creator = hako::utils::hako_shared_memory_create("mmap");
+    ASSERT_NE(creator, nullptr);
+    ASSERT_EQ(creator->create_memory(LONG_PATH_KEY, 1024), 0);
+    ASSERT_TRUE(std::filesystem::exists(segment));
+    auto loader = hako::utils::hako_shared_memory_create("mmap");
+    ASSERT_NE(loader, nullptr);
+    EXPECT_NE(loader->load_memory(LONG_PATH_KEY, 1024), nullptr);
+    loader->destroy_memory(LONG_PATH_KEY);
+    creator->destroy_memory(LONG_PATH_KEY);
+    std::filesystem::rename(segment, truncated);
+
+    config.set_runtime_path_utf8(padded_path(config.directory(), LONG_PATH_LENGTH));
+    auto shm = hako::utils::hako_shared_memory_create("mmap");
+    ASSERT_NE(shm, nullptr);
+    EXPECT_EQ(shm->load_memory(LONG_PATH_KEY, 1024), nullptr);
 }
 
 #ifdef _WIN32
