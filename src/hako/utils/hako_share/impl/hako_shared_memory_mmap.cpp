@@ -7,20 +7,21 @@
 #include <sys/stat.h>
 
 namespace {
+/* The configured path can have any length, so it never goes through a fixed
+ * buffer: a truncated path can name another file. If the path is too long for
+ * the OS, opening it fails. */
 static std::string get_core_filepath(int32_t key)
 {
-    char buf[4096];
+    char filename[32]; /* "mmap-0x" + up to 8 hex digits + ".bin" */
+    snprintf(filename, sizeof(filename), "mmap-0x%x.bin", static_cast<uint32_t>(key));
+
     HakoConfigType config;
     hako_config_load(config);
-
     if (config.param == nullptr) {
-        snprintf(buf, sizeof(buf), "./mmap-0x%x.bin", key);
+        return std::string("./") + filename;
     }
-    else {
-        std::string core_mmap_path = config.param["core_mmap_path"];
-        snprintf(buf, sizeof(buf), "%s/mmap-0x%x.bin", core_mmap_path.c_str(), key);
-    }
-    return std::string(buf);
+    const std::string core_mmap_path = config.param["core_mmap_path"];
+    return core_mmap_path + "/" + filename;
 }
 static hako::utils::SharedMemoryInfoType* find_memory_info(
     std::map<int32_t, hako::utils::SharedMemoryInfoType>& shared_memory_map,
@@ -103,18 +104,7 @@ void* hako::utils::HakoSharedMemoryMmap::load_memory_shmid(int32_t key, int32_t 
         return nullptr;
     }
     if (this->shared_memory_map_.count(key) == 0) {
-        char buf[4096];
-        HakoConfigType config;
-        hako_config_load(config);
-        if (config.param == nullptr) {
-            snprintf(buf, sizeof(buf), "./mmap-0x%x.bin", key);
-        }
-        else {
-            std::string core_mmap_path = config.param["core_mmap_path"];
-            snprintf(buf, sizeof(buf), "%s/mmap-0x%x.bin", core_mmap_path.c_str(), key);
-        }
-        //printf("INFO: mmap path=%s\n", buf);
-        std::string filepath(buf);
+        std::string filepath = get_core_filepath(key);
 
         HakoMmapObjectType *mmap_obj = hako_mmap_open(filepath);
         if (mmap_obj == nullptr) {
